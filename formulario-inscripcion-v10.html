@@ -1002,20 +1002,43 @@ async function enviarDatos() {
   setEstado('enviando', 'Enviando datos…');
   const fecha = new Date().toLocaleDateString('es-ES');
   try {
-    await Promise.all(state.ninos.map(n => {
+    // Envío SECUENCIAL y VERIFICADO: cada niño espera la confirmación de Sheets.
+    // Los ya guardados se marcan (_enviado) para no duplicarlos si hay que reintentar.
+    let i = 0;
+    for (const n of state.ninos) {
+      i++;
+      if (n._enviado) continue;
+      setEstado('enviando', `Enviando ${i} de ${state.ninos.length}…`);
       const params = new URLSearchParams({
         nombre: n.nombre, apellidos: n.apellidos, fnac: n.fnac, club: state.club, cat: n.categoria,
         mod: n.modalidad, sexo: n.sexo, peso: n.peso, fecha,
       });
-      return fetch(APPS_SCRIPT_URL + '?' + params.toString(), { method: 'GET', mode: 'no-cors' });
-    }));
+      let ok = false, ultimoError = '';
+      for (let intento = 1; intento <= 3 && !ok; intento++) {
+        try {
+          const resp = await fetch(APPS_SCRIPT_URL + '?' + params.toString());
+          const data = await resp.json();
+          ok = data.status === 'ok';
+          if (!ok) ultimoError = data.message || 'respuesta inesperada';
+        } catch (e) {
+          ultimoError = e.message;
+        }
+        if (!ok && intento < 3) await new Promise(r => setTimeout(r, 1500 * intento));
+      }
+      if (!ok) {
+        const guardados = state.ninos.filter(x => x._enviado).length;
+        throw new Error(`No se pudo guardar a ${n.nombre} ${n.apellidos} (${ultimoError}). ` +
+          `Guardados: ${guardados} de ${state.ninos.length}. Pulsa Enviar de nuevo para mandar los que faltan.`);
+      }
+      n._enviado = true;
+    }
     setEstado('ok', `✓ ${state.ninos.length} participantes enviados correctamente`);
     state.totalEnviados += state.ninos.length;
     actualizarContador();
     setTimeout(mostrarExito, 900);
   } catch (err) {
     console.error(err);
-    setEstado('error', '✗ Error al enviar. Comprueba la conexión e inténtalo de nuevo.');
+    setEstado('error', '✗ ' + (err.message || 'Error al enviar. Comprueba la conexión e inténtalo de nuevo.'));
     document.getElementById('btn-enviar').disabled = false;
   }
 }
@@ -1111,6 +1134,8 @@ function cerrarLogin() {
   document.getElementById('login-pass').value = '';
 }
 
+let adminCreds = null;
+
 async function validarLogin() {
   const user = document.getElementById('login-user').value.trim();
   const pass = document.getElementById('login-pass').value;
@@ -1123,6 +1148,7 @@ async function validarLogin() {
     const data = await resp.json();
     document.getElementById('login-loading').style.display = 'none';
     if (data.ok) {
+      adminCreds = { user, pass }; // se reenvían al guardar la configuración
       cerrarLogin();
       abrirAdmin();
     } else {
@@ -1249,27 +1275,32 @@ async function guardarConfigAdmin() {
     if (nuevoPass !== nuevoPass2) { mostrarMsgAdmin('err', 'Las contraseñas no coinciden'); return; }
   }
 
+  if (!adminCreds) { mostrarMsgAdmin('err', 'Sesión caducada: vuelve a iniciar sesión'); return; }
+
   try {
     const params = new URLSearchParams({
       action: 'guardarConfig',
+      user: adminCreds.user,
+      pass: adminCreds.pass,
       config: JSON.stringify(CONFIG),
       nuevoUser: nuevoUser || '',
       nuevoPass: nuevoPass || '',
     });
-    const resp = await fetch(APPS_SCRIPT_URL + '?' + params.toString(), {
-      method: 'GET', mode: 'no-cors'
-    });
-    // no-cors no devuelve JSON, así que esperamos un poco y recargamos
+    const resp = await fetch(APPS_SCRIPT_URL + '?' + params.toString());
+    const data = await resp.json();
+    if (!data.ok) {
+      mostrarMsgAdmin('err', '❌ No se guardó: ' + (data.error || 'error desconocido'));
+      return;
+    }
+    if (nuevoUser && nuevoPass) adminCreds = { user: nuevoUser, pass: nuevoPass };
+    mostrarMsgAdmin('ok', '✅ Configuración guardada — recargando…');
+    document.getElementById('adm-nuevo-user').value = '';
+    document.getElementById('adm-nuevo-pass').value = '';
+    document.getElementById('adm-nuevo-pass2').value = '';
     setTimeout(function() {
-      mostrarMsgAdmin('ok', '✅ Configuración guardada — recargando…');
-      document.getElementById('adm-nuevo-user').value = '';
-      document.getElementById('adm-nuevo-pass').value = '';
-      document.getElementById('adm-nuevo-pass2').value = '';
-      setTimeout(function() {
-        cerrarAdmin();
-        cargarConfigSheets();
-      }, 4000);
-    }, 4000);
+      cerrarAdmin();
+      cargarConfigSheets();
+    }, 1500);
   } catch(e) {
     mostrarMsgAdmin('err', '❌ Error de conexión');
   }
