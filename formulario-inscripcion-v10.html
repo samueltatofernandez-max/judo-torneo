@@ -702,7 +702,8 @@ function validarFnacInput(input) {
 }
 
 function normalizarTexto(str) {
-  return str.trim().replace(/\s+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+  // Mayúscula solo al inicio de cada palabra (tras espacio, guion o apóstrofo); respeta tildes y ñ
+  return str.trim().replace(/\s+/g, ' ').replace(/(^|[\s\-'’])(\p{L})/gu, (m, sep, c) => sep + c.toUpperCase());
 }
 
 function checkPeso(fila) {
@@ -1009,9 +1010,12 @@ async function enviarDatos() {
       i++;
       if (n._enviado) continue;
       setEstado('enviando', `Enviando ${i} de ${state.ninos.length}…`);
+      // Código único por niño: el servidor ignora reintentos con un código que ya tiene
+      if (!n._id) n._id = (crypto.randomUUID ? crypto.randomUUID()
+        : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12));
       const params = new URLSearchParams({
         nombre: n.nombre, apellidos: n.apellidos, fnac: n.fnac, club: state.club, cat: n.categoria,
-        mod: n.modalidad, sexo: n.sexo, peso: n.peso, fecha,
+        mod: n.modalidad, sexo: n.sexo, peso: n.peso, fecha, id: n._id,
       });
       let ok = false, ultimoError = '';
       for (let intento = 1; intento <= 3 && !ok; intento++) {
